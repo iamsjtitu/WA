@@ -286,7 +286,15 @@ async function startSession(sessionId) {
   meta.retryCount = meta.retryCount || 0;
   sessions.set(sessionId, meta);
 
-  sock.ev.on("creds.update", saveCreds);
+  sock.ev.on("creds.update", async () => {
+    try {
+      if (!fs.existsSync(sessionDir)) fs.mkdirSync(sessionDir, { recursive: true });
+      await saveCreds();
+    } catch (e) {
+      // Never let a disk hiccup (or a wiped dir) take the whole process down.
+      console.error(`[wa] session ${sessionId} saveCreds failed: ${e.message}`);
+    }
+  });
 
   // Inbound message listener — forward to FastAPI
   sock.ev.on("messages.upsert", async ({ messages, type }) => {
@@ -440,9 +448,12 @@ async function startSession(sessionId) {
 
       // Categorise the disconnect
       const CODES = DisconnectReason;
+      // NOTE: 440 (connectionReplaced) is deliberately NOT terminal. It means
+      // another socket with the same creds is online — almost always a second
+      // wa-service process during a restart, or a transient WA-side conflict.
+      // Wiping creds here caused mass logouts; keep them and retry slowly.
       const TERMINAL = new Set([
         CODES.loggedOut,        // 401 — user logged out from phone
-        CODES.connectionReplaced, // 440 — another device paired
         CODES.forbidden,        // 403 — banned / blocked
         CODES.multideviceMismatch, // 411 — MD not enabled
         CODES.badSession,       // 500 — corrupted creds
@@ -493,6 +504,11 @@ async function startSession(sessionId) {
         m.retryCount = 0;
         sessions.set(sessionId, m);
         scheduleReconnect(sessionId, 500, `restartRequired(${code})`);
+      } else if (code === CODES.connectionReplaced) {
+        // Give the competing socket time to die (e.g. old process shutting down)
+        // before we try to take the connection back.
+        const nextAttempt = (m.retryCount || 0) + 1;
+        scheduleReconnect(sessionId, 30000 + computeBackoff(nextAttempt), `conflict(${code})`);
       } else {
         // Transient network / unknown — exponential backoff with jitter
         const nextAttempt = (m.retryCount || 0) + 1;
@@ -880,9 +896,48 @@ async function restoreSessions() {
 }
 
 const PORT = process.env.PORT || 3001;
-app.listen(PORT, "127.0.0.1", () => {
+const server = app.listen(PORT, "127.0.0.1", () => {
   console.log(
     `[wa] service listening on :${PORT} — node ${process.version}, baileys ${BAILEYS_PKG_VERSION}, auth_dir=${AUTH_ROOT}`
   );
   restoreSessions();
+});
+
+server.on("error", (e) => {
+  if (e.code === "EADDRINUSE") {
+    console.error(
+      `[wa] FATAL: port ${PORT} already in use — another wa-service process is still running. ` +
+        `Two instances share the same WhatsApp creds and WhatsApp will kick both (code 440). ` +
+        `Kill the old one: pkill -f "node server.js"`
+    );
+  } else {
+    console.error(`[wa] FATAL: server error ${e.message}`);
+  }
+  process.exit(1);
+});
+
+// Graceful stop: close every WhatsApp socket so the next process can take the
+// connection over without a 440 conflict, then exit. Supervisor sends SIGTERM.
+let shuttingDown = false;
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[wa] ${signal} received — closing ${sessions.size} session socket(s)`);
+  for (const [id, m] of sessions.entries()) {
+    try {
+      if (m.reconnectTimer) clearTimeout(m.reconnectTimer);
+      if (m.keepAliveTimer) clearInterval(m.keepAliveTimer);
+      m.sock?.ev?.removeAllListeners?.("connection.update");
+      m.sock?.end?.(undefined);
+    } catch (e) {
+      console.error(`[wa] session ${id} close failed: ${e.message}`);
+    }
+  }
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 5000).unref();
+}
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));
+process.on("unhandledRejection", (e) => {
+  console.error(`[wa] unhandledRejection: ${e?.stack || e}`);
 });
