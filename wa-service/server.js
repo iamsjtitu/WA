@@ -66,24 +66,25 @@ function readBaileysVersion() {
 }
 const BAILEYS_PKG_VERSION = readBaileysVersion();
 
-// WhatsApp Web version fallback. Baileys' bundled default goes stale quickly and an
-// outdated version makes WhatsApp reject the socket with 405 "Connection Failure".
-// GitHub is the source of truth; this pin is only used when GitHub is unreachable
-// (blocked/slow VPS networks). Keep it in sync with
-// https://raw.githubusercontent.com/WhiskeySockets/Baileys/master/src/Defaults/index.ts
-const FALLBACK_WA_VERSION = [2, 3000, 1043857760];
+// WhatsApp Web version fallback. WhatsApp periodically rejects old client
+// versions with 405 "Connection Failure", so the LIVE version advertised by
+// web.whatsapp.com is preferred (it is what real browsers run right now).
+// Baileys' GitHub pin is the second source; this constant is only used when
+// both are unreachable. Keep it roughly current.
+const FALLBACK_WA_VERSION = [2, 3000, 1056653580];
 let cachedWaVersion = null;
 let waVersionSource = "none";
 
-async function resolveWaVersion() {
+async function resolveWaVersion({ afterRejection = false } = {}) {
   const withTimeout = (p, ms = 8000) =>
     Promise.race([p, new Promise((r) => setTimeout(() => r(null), ms))]);
-  // 1. Baileys-pinned version on GitHub (maintainers' known-good)
-  // 2. Live client_revision from web.whatsapp.com (works when GitHub is blocked on the VPS)
+  if (afterRejection) cachedWaVersion = null; // never reuse a version WA just rejected
+  // 1. Live client_revision from web.whatsapp.com
+  // 2. Baileys-pinned version on GitHub
   // 3. Last good in-memory value  4. Hard-coded pin
   const sources = [
-    ["github", () => fetchLatestBaileysVersion()],
     ["wa-web", () => fetchLatestWaWebVersion()],
+    ["github", () => fetchLatestBaileysVersion()],
   ];
   for (const [name, fn] of sources) {
     try {
@@ -257,7 +258,7 @@ async function startSession(sessionId) {
   }
 
   const { state, saveCreds } = await useMultiFileAuthState(sessionDir);
-  const version = await resolveWaVersion();
+  const version = await resolveWaVersion({ afterRejection: existing?.lastErrorCode === 405 });
   console.log(
     `[wa] session ${sessionId} starting — wa-web v${version.join(".")} (${waVersionSource}), baileys ${BAILEYS_PKG_VERSION}, node ${process.version}`
   );
