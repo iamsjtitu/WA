@@ -78,8 +78,16 @@ cd frontend
 yarn build > /dev/null
 cd ..
 
-# Restart backend (this also respawns the wa-service Node child)
-log "▶ Restarting backend: $RESTART_CMD"
+# Restart services. Older installs set AUTO_UPDATE_RESTART_CMD to only the
+# backend (before wa-service had its own supervisor program) — make sure the
+# Node process is always restarted too, otherwise it keeps running stale code.
+log "▶ Restarting services: $RESTART_CMD"
 $RESTART_CMD || log "  (restart command failed — restart manually)"
+if ! printf '%s' "$RESTART_CMD" | grep -q "wa9x-wa-service"; then
+  if supervisorctl status wa9x-wa-service >/dev/null 2>&1; then
+    log "▶ Restarting wa-service: supervisorctl restart wa9x-wa-service"
+    supervisorctl restart wa9x-wa-service || log "  (wa-service restart failed — restart manually)"
+  fi
+fi
 
 log "✓ Update complete"
