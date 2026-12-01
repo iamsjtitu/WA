@@ -12,10 +12,30 @@ from pathlib import Path
 WA_DIR = Path(os.environ.get("WA_SERVICE_DIR", "/app/wa-service"))
 LOG_FILE = Path(os.environ.get("WA_SERVICE_LOG", "/var/log/supervisor/wa-service.log"))
 WA_PORT = int(os.environ.get("WA_PORT", "3001"))
+# On a VPS the Node service has its own supervisor program (wa9x-wa-service).
+# This in-process watchdog must then stay OFF: if it respawns Node while
+# supervisor is restarting it, two processes share the same WhatsApp creds,
+# WhatsApp answers 440 (conflict) and sessions get kicked.
+EXTERNAL_PROGRAM = os.environ.get("WA_SERVICE_SUPERVISOR_PROGRAM", "wa9x-wa-service")
+
+
+def _externally_managed() -> bool:
+    if os.environ.get("WA_SERVICE_EXTERNAL", "").lower() in ("1", "true", "yes"):
+        return True
+    try:
+        out = subprocess.run(
+            ["supervisorctl", "status", EXTERNAL_PROGRAM],
+            capture_output=True, text=True, timeout=5,
+        ).stdout
+        return bool(out) and "no such process" not in out.lower()
+    except Exception:
+        return False
+
 
 _proc: subprocess.Popen | None = None
 _lock = threading.Lock()
 _watchdog_started = False
+_external = False
 
 
 def _stream_to_log(stream, log):
@@ -61,7 +81,17 @@ def _watchdog():
 
 
 def start():
-    global _proc, _watchdog_started
+    global _proc, _watchdog_started, _external
+
+    if not _watchdog_started:
+        _external = _externally_managed()
+        if _external:
+            print(
+                f"[wa_supervisor] '{EXTERNAL_PROGRAM}' is managed by supervisor — "
+                "in-process spawn/watchdog disabled"
+            )
+    if _external:
+        return
 
     # If port already taken (e.g. by external supervisor), don't double-spawn
     if _port_in_use(WA_PORT):
