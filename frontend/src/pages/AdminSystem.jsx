@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import api from "../lib/api";
 import { PageHeader } from "./Overview";
+import { WaEngineDiag } from "../components/WaEngineDiag";
 import {
   ArrowsClockwise,
   CloudArrowDown,
@@ -228,6 +229,9 @@ export default function AdminSystem() {
         )}
       </div>
 
+      {/* WhatsApp engine diagnostics */}
+      <WaEngineDiag />
+
       {/* Log tail */}
       <div className="border border-neutral-200 sharp" data-testid="system-log-card">
         <div className="px-6 py-4 border-b border-neutral-200 flex items-center justify-between">
@@ -281,9 +285,9 @@ export default function AdminSystem() {
 
       <div className="text-xs text-neutral-500 font-mono leading-relaxed border-t border-neutral-200 pt-4">
         Tip: Auto-update runs <code>git pull</code> in <code>{status?.install_dir || "$INSTALL_DIR"}</code>,
-        re-installs deps if package files changed, rebuilds the frontend, and restarts the backend
-        via <code>{`supervisorctl restart wa9x-backend`}</code>. The backend will be unavailable for
-        ~10–30 seconds during the restart.
+        re-installs deps if package files changed, rebuilds the frontend, and restarts both services
+        via <code>{`supervisorctl restart wa9x-backend wa9x-wa-service`}</code>. Linked WhatsApp sessions
+        reconnect automatically within ~10 seconds; the API is unavailable for ~10–30 seconds during the restart.
       </div>
     </div>
   );

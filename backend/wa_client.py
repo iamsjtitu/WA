@@ -154,3 +154,10 @@ async def diag() -> dict:
         r = await c.get("/diag", timeout=25.0)
         r.raise_for_status()
         return r.json()
+
+
+async def version_check() -> dict:
+    async with _client() as c:
+        r = await c.post("/diag/version-check", timeout=120.0)
+        r.raise_for_status()
+        return r.json()

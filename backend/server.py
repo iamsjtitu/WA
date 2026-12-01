@@ -1068,6 +1068,15 @@ async def wa_service_diag(_: dict = Depends(admin_only)):
         raise HTTPException(status_code=503, detail=f"wa-service unreachable: {e}")
 
 
+@api.post("/admin/wa-service/version-check")
+async def wa_service_version_check(_: dict = Depends(admin_only)):
+    """Run the WA-web version watchdog now (rolling-reconnects stale sessions)."""
+    try:
+        return await wa_client.version_check()
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"wa-service unreachable: {e}")
+
+
 @api.delete("/sessions/{session_id}")
 async def delete_session(session_id: str, user: dict = Depends(current_user)):
     s = await db.wa_sessions.find_one({"id": session_id, "user_id": user["id"]})

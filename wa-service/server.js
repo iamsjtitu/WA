@@ -7,6 +7,7 @@ import path from "path";
 import fs from "fs";
 import crypto from "node:crypto";
 import dns from "node:dns";
+import { execSync } from "node:child_process";
 import { fileURLToPath } from "url";
 import * as baileysPkg from "@whiskeysockets/baileys";
 
@@ -74,6 +75,25 @@ const BAILEYS_PKG_VERSION = readBaileysVersion();
 const FALLBACK_WA_VERSION = [2, 3000, 1056653580];
 let cachedWaVersion = null;
 let waVersionSource = "none";
+// Versions WhatsApp answered with 405 → never hand them out again for 6h.
+const rejectedVersions = new Map(); // "2.3000.x" -> rejectedAt (ms)
+const REJECT_TTL_MS = 6 * 60 * 60 * 1000;
+
+function markVersionRejected(v) {
+  const key = Array.isArray(v) ? v.join(".") : String(v);
+  if (!rejectedVersions.has(key)) console.log(`[wa] WA-web version ${key} rejected by WhatsApp (405) — blacklisted for 6h`);
+  rejectedVersions.set(key, Date.now());
+}
+function isVersionRejected(v) {
+  const key = Array.isArray(v) ? v.join(".") : String(v);
+  const at = rejectedVersions.get(key);
+  if (!at) return false;
+  if (Date.now() - at > REJECT_TTL_MS) {
+    rejectedVersions.delete(key);
+    return false;
+  }
+  return true;
+}
 
 async function resolveWaVersion({ afterRejection = false } = {}) {
   const withTimeout = (p, ms = 8000) =>
@@ -82,6 +102,7 @@ async function resolveWaVersion({ afterRejection = false } = {}) {
   // 1. Live client_revision from web.whatsapp.com
   // 2. Baileys-pinned version on GitHub
   // 3. Last good in-memory value  4. Hard-coded pin
+  // Any candidate that WhatsApp recently rejected (405) is skipped.
   const sources = [
     ["wa-web", () => fetchLatestWaWebVersion()],
     ["github", () => fetchLatestBaileysVersion()],
@@ -90,6 +111,10 @@ async function resolveWaVersion({ afterRejection = false } = {}) {
     try {
       const res = await withTimeout(fn());
       if (res?.isLatest && Array.isArray(res.version)) {
+        if (isVersionRejected(res.version)) {
+          console.error(`[wa] version source ${name} returned rejected version ${res.version.join(".")} — skipping`);
+          continue;
+        }
         cachedWaVersion = res.version;
         waVersionSource = name;
         return res.version;
@@ -100,12 +125,83 @@ async function resolveWaVersion({ afterRejection = false } = {}) {
       console.error(`[wa] version source ${name} threw: ${e.message}`);
     }
   }
-  if (cachedWaVersion) {
+  if (cachedWaVersion && !isVersionRejected(cachedWaVersion)) {
     waVersionSource = "cache";
     return cachedWaVersion;
   }
   waVersionSource = "fallback";
   return FALLBACK_WA_VERSION;
+}
+
+// ---- Hourly version watchdog -------------------------------------------
+// WhatsApp periodically stops accepting older WA-web versions (mass 405).
+// Every hour we fetch the live version; if connected sessions run something
+// older we do a rolling reconnect (registered sessions reconnect in ~2s, no
+// QR) so they are never caught by a sudden rejection.
+const VERSION_CHECK_MS = 60 * 60 * 1000;
+const VERSION_CHECK_FIRST_MS = 5 * 60 * 1000;
+const versionWatchdog = {
+  enabled: true,
+  interval_ms: VERSION_CHECK_MS,
+  last_check_at: null,
+  next_check_at: null,
+  live_version: null,
+  last_action: null,
+  last_error: null,
+  upgraded_total: 0,
+  running: false,
+};
+
+async function runVersionCheck(trigger = "timer") {
+  if (versionWatchdog.running) return versionWatchdog;
+  versionWatchdog.running = true;
+  versionWatchdog.last_check_at = new Date().toISOString();
+  versionWatchdog.last_error = null;
+  try {
+    const res = await Promise.race([
+      fetchLatestWaWebVersion(),
+      new Promise((r) => setTimeout(() => r(null), 8000)),
+    ]);
+    if (!res?.isLatest || !Array.isArray(res.version)) {
+      throw new Error(res?.error?.message || "web.whatsapp.com version fetch failed/timed out");
+    }
+    const live = res.version.join(".");
+    versionWatchdog.live_version = live;
+    if (isVersionRejected(res.version)) {
+      versionWatchdog.last_action = `live ${live} is blacklisted (405) — no action`;
+      return versionWatchdog;
+    }
+    cachedWaVersion = res.version;
+    const stale = [...sessions.entries()].filter(
+      ([, m]) => m.status === "connected" && m.waVersion && m.waVersion !== live
+    );
+    if (stale.length === 0) {
+      versionWatchdog.last_action = `${trigger}: live ${live}, all connected sessions current`;
+      return versionWatchdog;
+    }
+    console.log(`[wa] version watchdog (${trigger}): live ${live}, rolling-reconnect ${stale.length} session(s)`);
+    let done = 0;
+    for (const [id, m] of stale) {
+      try {
+        await startSession(id);
+        done += 1;
+        console.log(`[wa] version watchdog: session ${id} reconnected (was ${m.waVersion} → ${live})`);
+      } catch (e) {
+        console.error(`[wa] version watchdog: session ${id} reconnect failed: ${e.message}`);
+      }
+      await new Promise((r) => setTimeout(r, 5000));
+    }
+    versionWatchdog.upgraded_total += done;
+    versionWatchdog.last_action = `${trigger}: upgraded ${done}/${stale.length} session(s) to ${live}`;
+  } catch (e) {
+    versionWatchdog.last_error = e.message;
+    versionWatchdog.last_action = `${trigger}: check failed`;
+    console.error(`[wa] version watchdog error: ${e.message}`);
+  } finally {
+    versionWatchdog.running = false;
+    versionWatchdog.next_check_at = new Date(Date.now() + VERSION_CHECK_MS).toISOString();
+  }
+  return versionWatchdog;
 }
 
 // session_id -> { sock, status, qrDataUrl, phone, lastError, lastErrorCode, lastErrorReason, lastDisconnectAt, retryCount, keepAliveTimer, reconnectTimer }
@@ -284,6 +380,7 @@ async function startSession(sessionId) {
   meta.qrDataUrl = null;
   meta.lastError = null;
   meta.retryCount = meta.retryCount || 0;
+  meta.waVersion = version.join(".");
   sessions.set(sessionId, meta);
 
   sock.ev.on("creds.update", async () => {
@@ -439,6 +536,7 @@ async function startSession(sessionId) {
       console.log(
         `[wa] session ${sessionId} connection closed code=${code} reason="${reason}"${detail ? ` detail="${detail}"` : ""}`
       );
+      if (code === 405 && m.waVersion) markVersionRejected(m.waVersion);
 
       // Stop keep-alive on any close — will restart on reconnect
       if (m.keepAliveTimer) {
@@ -581,12 +679,18 @@ app.get("/diag", async (_req, res) => {
   ]);
   const version = await resolveWaVersion();
   const list = [];
+  let connected = 0;
   for (const [id, m] of sessions.entries()) {
+    if (m.status === "connected") connected += 1;
     list.push({
       session_id: id,
       status: m.status,
+      phone: m.phone || null,
+      wa_version: m.waVersion || null,
       error: m.lastError || null,
       error_code: m.lastErrorCode || null,
+      error_label: m.lastErrorLabel || null,
+      last_disconnect_at: m.lastDisconnectAt || null,
       retry_count: m.retryCount || 0,
     });
   }
@@ -596,13 +700,41 @@ app.get("/diag", async (_req, res) => {
     wa_web_version: version.join("."),
     wa_web_version_source: waVersionSource,
     fallback_wa_web_version: FALLBACK_WA_VERSION.join("."),
+    rejected_versions: [...rejectedVersions.keys()].filter((k) => isVersionRejected(k)),
     wasm_simd: WebAssembly.validate(
       new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11])
     ),
     reachability: { github, whatsapp, whatsapp_sw: waSw },
+    process: {
+      pid: process.pid,
+      uptime_s: Math.round(process.uptime()),
+      rss_mb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
+      node_processes: countNodeProcesses(),
+    },
+    version_watchdog: versionWatchdog,
     auth_dir: AUTH_ROOT,
+    sessions_total: list.length,
+    sessions_connected: connected,
     sessions: list,
   });
+});
+
+// How many `node server.js` processes exist on this host. Must be exactly 1 —
+// a second instance shares the WhatsApp creds and triggers 440 conflicts.
+function countNodeProcesses() {
+  try {
+    // [n]ode trick: the grep/pgrep shell itself doesn't match the pattern.
+    const out = execSync(`pgrep -fc "[n]ode server.js"`, { encoding: "utf8", timeout: 3000 });
+    return parseInt(out.trim(), 10) || 0;
+  } catch (e) {
+    // pgrep exits 1 when nothing matches
+    return e?.status === 1 ? 0 : null;
+  }
+}
+
+app.post("/diag/version-check", async (_req, res) => {
+  const state = await runVersionCheck("manual");
+  res.json(state);
 });
 
 app.post("/sessions/:id/start", async (req, res) => {
@@ -901,6 +1033,11 @@ const server = app.listen(PORT, "127.0.0.1", () => {
     `[wa] service listening on :${PORT} — node ${process.version}, baileys ${BAILEYS_PKG_VERSION}, auth_dir=${AUTH_ROOT}`
   );
   restoreSessions();
+  versionWatchdog.next_check_at = new Date(Date.now() + VERSION_CHECK_FIRST_MS).toISOString();
+  setTimeout(() => {
+    runVersionCheck("timer");
+    setInterval(() => runVersionCheck("timer"), VERSION_CHECK_MS).unref();
+  }, VERSION_CHECK_FIRST_MS).unref();
 });
 
 server.on("error", (e) => {
