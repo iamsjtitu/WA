@@ -841,6 +841,13 @@ app.post("/sessions/:id/logout", async (req, res) => {
   const m = sessions.get(id);
   try {
     if (m?.sock) {
+      // Detach the close handler first — otherwise the 401 emitted by logout()
+      // re-inserts a ghost "logged_out" entry after we delete it below.
+      try {
+        m.sock.ev.removeAllListeners("connection.update");
+      } catch {}
+      if (m.keepAliveTimer) clearInterval(m.keepAliveTimer);
+      if (m.reconnectTimer) clearTimeout(m.reconnectTimer);
       try {
         await m.sock.logout();
       } catch {}

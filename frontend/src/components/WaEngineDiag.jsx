@@ -16,6 +16,7 @@ import { toast } from "sonner";
 const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString() : "—");
 const fmtUptime = (s) => {
   if (s == null) return "—";
+  if (s < 60) return `${s}s`;
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
   return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
 };

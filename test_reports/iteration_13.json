@@ -1,0 +1,32 @@
+{
+  "summary": "Tested the WA engine diagnostics endpoints, the version watchdog and the new 'WhatsApp engine' section on Admin > System. Backend: 8/8 pytest checks pass. They cover the diag response fields (version 2.3000.1056653580 from source wa-web, all 3 probes HTTP 200, node_processes=1, all watchdog fields present), the manual version-check (last_action starts with 'manual:', last_error null), two version-checks at the same time (both 200, running=false afterwards), 401/403 for unauthenticated and customer users on both endpoints, and the regression where a new session reaches 'qr' with a data:image QR (about 2s). Frontend: all 3 flows pass. The 4 KPI cards, 3 green probes, watchdog card, process card and session table all render. 'Check version now' shows the toast 'manual: live 2.3000.1056653580, all connected sessions current' and updates 'Last check'. Refresh works with no errors. The Git status and Update log cards still render. No page errors.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "DELETE /api/sessions/{id} -> wa-service", "issue": "After a session is deleted (backend calls /logout), wa-service keeps it in its in-memory sessions map with status logged_out / error 401. GET /diag still lists it, and the admin engine table shows a session that no longer exists in the DB (seen with test session effed7af-...). Possible fix: remove the entry from the map on logout/delete."},
+      {"endpoint": "POST /api/admin/wa-service/version-check", "issue": "If a check is already running, the call returns the in-progress state at once: last_action is the previous value (null on the very first run) and running is true. The UI would then show a stale or 'Version check done' toast. Low impact."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Admin > System > Process card", "issues": ["Uptime shows '0m' for uptimes under 1 minute. Showing seconds would be more informative (cosmetic)."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_wa_engine_diag.py", "/app/test_reports/pytest/wa_engine_diag.xml"],
+  "action_items": [
+    "Optional: remove deleted/logged-out sessions from the wa-service in-memory map so they stop appearing in the /diag sessions table"
+  ],
+  "critical_code_review_comments": [
+    "wa-service/server.js is about 1081 lines. Consider splitting the diag/watchdog code into its own module.",
+    "GET /diag calls resolveWaVersion() every time. That does a live network fetch and overwrites cachedWaVersion/waVersionSource as a side effect. It is fine, but each Refresh hits web.whatsapp.com."
+  ],
+  "updated_files": ["/app/backend/tests/test_wa_engine_diag.py"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "admin@wa.9x.design/admin123, customer@wa9x.com/customer123 (both worked)",
+  "seed_data_creation": "One TEST_diag_qr session was created and deleted via the API",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Run with: REACT_APP_BACKEND_URL=... pytest tests/test_wa_engine_diag.py -p no:xdist. No phone is linked, so sessions stay at 'qr'. Live WA version was 2.3000.1056653580."
+}
