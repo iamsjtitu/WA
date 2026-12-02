@@ -679,7 +679,7 @@ function reasonHint(code) {
     case 428:
       return "Network hiccup — auto-reconnecting. If it doesn't recover within 5 minutes, hit Restart.";
     case 500:
-      return "Auth files got corrupted. Click Restart to wipe and re-scan.";
+      return "WhatsApp's server closed the stream (usually temporary) — auto-reconnecting with your existing login. If it keeps repeating, hit Restart.";
     case 515:
       return "WhatsApp asked for a restart — normal, we're reconnecting automatically.";
     default:

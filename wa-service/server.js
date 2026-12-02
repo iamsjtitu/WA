@@ -218,7 +218,7 @@ const DISCONNECT_LABELS = {
   411: "Multi-device not enabled",
   428: "Connection closed by WhatsApp",
   440: "Replaced by another device (someone else linked to this number)",
-  500: "Bad session file (auth corrupted)",
+  500: "WhatsApp stream error (server-side, usually temporary)",
   503: "WhatsApp service unavailable",
   515: "Restart required (auto-reconnecting)",
 };
@@ -550,11 +550,14 @@ async function startSession(sessionId) {
       // another socket with the same creds is online — almost always a second
       // wa-service process during a restart, or a transient WA-side conflict.
       // Wiping creds here caused mass logouts; keep them and retry slowly.
+      // NOTE: 500 ("badSession") is Baileys' CATCH-ALL — any <stream:error>
+      // without a numeric code (xml-not-well-formed, system-shutdown, unknown…)
+      // or a <failure> without a reason lands here. It is almost never a
+      // corrupted auth file, so it must not wipe creds either.
       const TERMINAL = new Set([
         CODES.loggedOut,        // 401 — user logged out from phone
         CODES.forbidden,        // 403 — banned / blocked
         CODES.multideviceMismatch, // 411 — MD not enabled
-        CODES.badSession,       // 500 — corrupted creds
       ]);
       const IMMEDIATE_RECONNECT = new Set([
         CODES.restartRequired,  // 515 — the ~daily forced restart
