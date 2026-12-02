@@ -585,7 +585,7 @@ function ConnectionErrorBanner({ connError, status, onRetry, retrying }) {
       <button
         onClick={onRetry}
         disabled={retrying}
-        className="btn-primary text-sm inline-flex items-center gap-2 disabled:opacity-60 shrink-0"
+        className="btn-brand text-sm inline-flex items-center gap-2 disabled:opacity-60 shrink-0"
         data-testid="retry-connection-btn"
       >
         {retrying ? <Spinner size={14} className="animate-spin" /> : <ArrowClockwise size={14} />}

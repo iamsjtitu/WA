@@ -14,8 +14,10 @@ import {
   Calendar,
   ArrowUp,
   X,
+  DeviceMobile,
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
+import { PairCodeModal } from "../components/PairCodeModal";
 
 export default function SessionDetail() {
   const { id } = useParams();
@@ -23,6 +25,7 @@ export default function SessionDetail() {
   const navigate = useNavigate();
   const [session, setSession] = useState(null);
   const [qrModal, setQrModal] = useState(null);
+  const [pairOpen, setPairOpen] = useState(false);
 
   // send form
   const [to, setTo] = useState("");
@@ -267,13 +270,23 @@ export default function SessionDetail() {
             </p>
             <div className="flex gap-2">
               {!isConnected && (
-                <button
-                  onClick={openQr}
-                  className="btn-ghost text-xs inline-flex items-center gap-1"
-                  data-testid="show-qr-btn"
-                >
-                  <Plug size={12} /> Show QR
-                </button>
+                <>
+                  <button
+                    onClick={openQr}
+                    className="btn-ghost text-xs inline-flex items-center gap-1"
+                    data-testid="show-qr-btn"
+                  >
+                    <Plug size={12} /> Show QR
+                  </button>
+                  <button
+                    onClick={() => setPairOpen(true)}
+                    className="btn-ghost text-xs inline-flex items-center gap-1"
+                    data-testid="link-with-code-btn"
+                    title="Link with phone number — same service, same API key"
+                  >
+                    <DeviceMobile size={12} /> Link with code
+                  </button>
+                </>
               )}
               <button
                 onClick={restart}
@@ -594,6 +607,18 @@ export default function SessionDetail() {
           </div>
         </div>
       </div>
+
+      {pairOpen && (
+        <PairCodeModal
+          sessionId={id}
+          defaultPhone={session.phone || ""}
+          onClose={() => setPairOpen(false)}
+          onConnected={() => {
+            setPairOpen(false);
+            refresh();
+          }}
+        />
+      )}
 
       {qrModal && (
         <Modal title="Scan with WhatsApp" onClose={() => setQrModal(null)}>
